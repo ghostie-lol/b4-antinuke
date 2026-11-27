@@ -490,7 +490,8 @@ client.on("interactionCreate", async interaction => {
     if (!interaction.guild) {
       return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
     }
-    const authorizedByRole = interaction.member?.roles?.cache?.has("1559639086137090278");
+    const cleanupRoleId = getGuildConfig(interaction.guild.id).cleanupRoleId;
+    const authorizedByRole = Boolean(cleanupRoleId && interaction.member?.roles?.cache?.has(cleanupRoleId));
     const authorizedByAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
     if (!authorizedByAdmin && !authorizedByRole) {
       return interaction.reply({ ephemeral: true, content: "You need Administrator or the authorized channel-cleanup role to delete channels." });
@@ -502,9 +503,13 @@ client.on("interactionCreate", async interaction => {
     if (interaction.options.getString("confirm") !== "DELETE CHANNELS") {
       return interaction.reply({ ephemeral: true, content: 'Confirmation did not match. Type exactly: DELETE CHANNELS' });
     }
-    await interaction.reply({ ephemeral: true, content: "Cleanup started. Deleting channels except the security log channel…" });
     const guild = interaction.guild;
-    const channels = [...guild.channels.cache.values()].filter(c => c.id !== process.env.LOG_CHANNEL_ID);
+    const logChannelId = getGuildConfig(guild.id).logChannelId;
+    if (!logChannelId || !await guild.channels.fetch(logChannelId).catch(() => null)) {
+      return interaction.reply({ ephemeral: true, content: "Configure a valid security log channel first with /antinuke-setup log_channel. The log channel is always excluded from cleanup." });
+    }
+    await interaction.reply({ ephemeral: true, content: "Cleanup started. Deleting channels except this server’s configured security log channel…" });
+    const channels = [...(await guild.channels.fetch()).values()].filter(c => c && c.id !== logChannelId);
     let deleted = 0;
     let failed = 0;
     for (const channel of channels) {
@@ -577,4 +582,11 @@ client.on("interactionCreate", async interaction => {
     });
   }
 });
-client.login(process.env.DISCORD_TOKEN);
+const requiredEnvironment = ["DISCORD_TOKEN", "CLIENT_ID"];
+const missingEnvironment = requiredEnvironment.filter(name => !process.env[name]?.trim());
+if (missingEnvironment.length) throw new Error("Missing required environment variables: " + missingEnvironment.join(", "));
+
+client.login(process.env.DISCORD_TOKEN).catch(error => {
+  console.error("[B4 Antinuke] Discord login failed. Check DISCORD_TOKEN.", error);
+  process.exitCode = 1;
+});
