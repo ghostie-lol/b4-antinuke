@@ -345,6 +345,11 @@ async function applyTemplate(guild, templateSource) {
 }
 
 const commands = [
+  new SlashCommandBuilder().setName("antinuke-setup").setDescription("Configure antinuke settings for this server")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(o => o.setName("log_channel").setDescription("Security alert channel for this server").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addRoleOption(o => o.setName("cleanup_role").setDescription("Optional role allowed to use /deletechannels"))
+    .addStringOption(o => o.setName("trusted_admins").setDescription("Comma-separated Discord user IDs trusted by antinuke")),
   new SlashCommandBuilder().setName("antinuke-status").setDescription("Show antinuke protection status"),
   new SlashCommandBuilder().setName("organize").setDescription("Give existing categories clean emoji names without changing their layout"),
   new SlashCommandBuilder().setName("deletechannels").setDescription("Owner-only channel cleanup")
@@ -355,17 +360,22 @@ const commands = [
 
 client.once("ready", async () => {
   console.log(`Ready as ${client.user.tag}`);
-  if (process.env.GUILD_ID) {
-    const guild = await client.guilds.fetch(process.env.GUILD_ID).catch(() => null);
-    if (guild) await lockExternalAppsAndActivities(await guild.fetch());
+  await loadGuildConfigs();
+
+  for (const cachedGuild of client.guilds.cache.values()) {
+    const guild = await client.guilds.fetch(cachedGuild.id).catch(() => null);
+    if (guild) await lockExternalAppsAndActivities(guild).catch(error => console.error("[B4 Antinuke] Startup lockdown failed in guild " + guild.id + ":", error));
   }
-  if (process.env.GUILD_ID && process.env.CLIENT_ID) {
-    const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
-    // This app uses guild-scoped commands only. Remove stale global commands such as /lyrics.
-    await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: [] });
-    await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID), { body: commands });
-    console.log("Cleared global commands and registered guild slash commands");
-  }
+
+  if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register global slash commands.");
+  const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+  await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands });
+  console.log("Registered global slash commands for every server this bot is in.");
+});
+
+client.on("guildCreate", async guild => {
+  console.log("Joined server " + guild.name + " (" + guild.id + "). Run /antinuke-setup to configure its security log channel.");
+  await lockExternalAppsAndActivities(guild).catch(error => console.error("[B4 Antinuke] Join lockdown failed in guild " + guild.id + ":", error));
 });
 client.on("interactionCreate", async interaction => {
   if (interaction.isButton() && interaction.customId.startsWith("template:")) {
