@@ -229,7 +229,7 @@ async function lockExternalAppsAndActivities(guild, onlyChannel = null) {
 function organizeCategoryName(currentName) {
   const clean = currentName
     .replace(/^[^\\p{L}\\p{N}]+/u, "")
-    .replace(/\\s*\\|\\s*/g, " ")
+    .replace(/\s*\\|\s*/g, " ")
     .trim();
   const lower = clean.toLowerCase();
   const rules = [
@@ -246,7 +246,7 @@ function organizeCategoryName(currentName) {
     [/command|config|setting|control/, "⚙️"]
   ];
   const emoji = rules.find(([pattern]) => pattern.test(lower))?.[1] || "📁";
-  const label = clean.replace(/\\s+/g, " ").toUpperCase() || "CATEGORY";
+  const label = clean.replace(/\s+/g, " ").toUpperCase() || "CATEGORY";
   return `${emoji} | ${label}`.slice(0, 100);
 }
 
@@ -420,8 +420,8 @@ client.on("interactionCreate", async interaction => {
     }
     if (cleanupRole) patch.cleanupRoleId = cleanupRole.id;
     if (trustedInput !== null) {
-      const ids = trustedInput.split(/[\\s,]+/).map(value => value.replace(/[<@!>]/g, "")).filter(Boolean);
-      if (ids.some(id => !/^\\d{17,20}$/.test(id))) {
+      const ids = trustedInput.split(/[\s,]+/).map(value => value.replace(/[<@!>]/g, "")).filter(Boolean);
+      if (ids.some(id => !/^\d{17,20}$/.test(id))) {
         return interaction.reply({ ephemeral: true, content: "Trusted admins must be valid Discord user IDs, separated by commas." });
       }
       patch.trustedAdminIds = [...new Set(ids)];
@@ -443,7 +443,7 @@ client.on("interactionCreate", async interaction => {
         "Channel cleanup role: " + roleText,
         "Trusted admins: " + trustedText,
         "Each Discord server has its own independent settings. Run /antinuke-setup without options to view them."
-      ].join("\\n")
+      ].join("\n")
     });
   }
 
