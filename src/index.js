@@ -65,7 +65,8 @@ async function log(guild, message) {
   const channelId = getGuildConfig(guild.id).logChannelId;
   if (!channelId) return false;
   const channel = await guild.channels.fetch(channelId).catch(() => null);
-  if (!channel?.isTextBased() || !channel.permissionsFor(guild.members.me)?.has(PermissionFlagsBits.SendMessages)) {
+  const botMember = guild.members.me;
+  if (!channel?.isTextBased() || !botMember || !channel.permissionsFor(botMember)?.has(PermissionFlagsBits.SendMessages)) {
     console.warn("[B4 Antinuke] Cannot send security log in guild " + guild.id + ". Check the configured channel and Send Messages permission.");
     return false;
   }
@@ -357,7 +358,7 @@ const commands = [
     .addStringOption(o => o.setName("trusted_admins").setDescription("Comma-separated Discord user IDs trusted by antinuke")),
   new SlashCommandBuilder().setName("antinuke-status").setDescription("Show antinuke protection status"),
   new SlashCommandBuilder().setName("organize").setDescription("Give existing categories clean emoji names without changing their layout"),
-  new SlashCommandBuilder().setName("deletechannels").setDescription("Owner-only channel cleanup")
+  new SlashCommandBuilder().setName("deletechannels").setDescription("Clean up channels except this server’s configured security log")
     .addStringOption(o => o.setName("confirm").setDescription('Type DELETE CHANNELS to confirm').setRequired(true)),
   new SlashCommandBuilder().setName("template").setDescription("Preview and apply a Discord server template channel layout")
     .addStringOption(o => o.setName("link").setDescription("Discord server template link or template code").setRequired(true))
@@ -388,6 +389,7 @@ client.on("guildCreate", async guild => {
   await lockExternalAppsAndActivities(guild).catch(error => console.error("[B4 Antinuke] Join lockdown failed in guild " + guild.id + ":", error));
 });
 client.on("interactionCreate", async interaction => {
+  try {
   if (interaction.isButton() && interaction.customId.startsWith("template:")) {
     const [, action, guildId, ownerId] = interaction.customId.split(":");
     if (interaction.user.id !== ownerId) {
@@ -423,7 +425,8 @@ client.on("interactionCreate", async interaction => {
     const patch = {};
 
     if (logChannel) {
-      const botPermissions = logChannel.permissionsFor(interaction.guild.members.me);
+      const botMember = interaction.guild.members.me;
+      const botPermissions = botMember ? logChannel.permissionsFor(botMember) : null;
       if (!botPermissions?.has(PermissionFlagsBits.ViewChannel) || !botPermissions.has(PermissionFlagsBits.SendMessages)) {
         return interaction.reply({ ephemeral: true, content: "I need View Channel and Send Messages permissions in the selected security log channel." });
       }
@@ -502,7 +505,8 @@ client.on("interactionCreate", async interaction => {
       return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
     }
     const cleanupRoleId = getGuildConfig(interaction.guild.id).cleanupRoleId;
-    const authorizedByRole = Boolean(cleanupRoleId && interaction.member?.roles?.cache?.has(cleanupRoleId));
+    const invokingMember = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
+    const authorizedByRole = Boolean(cleanupRoleId && invokingMember?.roles.cache.has(cleanupRoleId));
     const authorizedByAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.Administrator);
     if (!authorizedByAdmin && !authorizedByRole) {
       return interaction.reply({ ephemeral: true, content: "You need Administrator or the authorized channel-cleanup role to delete channels." });
@@ -541,8 +545,8 @@ client.on("interactionCreate", async interaction => {
       return interaction.reply({ ephemeral: true, content: "You need Manage Channels permission to use this command." });
     }
     const me = interaction.guild.members.me;
-    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
-      return interaction.reply({ ephemeral: true, content: "I need the Manage Channels permission to create the template layout." });
+    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels) || !me.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      return interaction.reply({ ephemeral: true, content: "I need Manage Channels and Manage Roles permissions to create the template layout and apply channel permissions." });
     }
     const code = getTemplateCode(interaction.options.getString("link", true));
     if (!code) return interaction.reply({ ephemeral: true, content: "That doesn't look like a valid Discord template link or code." });
@@ -592,6 +596,14 @@ client.on("interactionCreate", async interaction => {
         interaction.editReply({ content: "Template preview expired. No channels were created.", embeds: [], components: [] }).catch(() => {});
       }
     });
+  }
+  } catch (error) {
+    console.error("[B4 Antinuke] Interaction handler failed:", error);
+    if (interaction.isRepliable()) {
+      const payload = { ephemeral: true, content: "Something went wrong while handling that command. Check my permissions and the server setup, then try again." };
+      if (interaction.deferred || interaction.replied) await interaction.followUp(payload).catch(() => {});
+      else await interaction.reply(payload).catch(() => {});
+    }
   }
 });
 const requiredEnvironment = ["DISCORD_TOKEN", "CLIENT_ID"];
