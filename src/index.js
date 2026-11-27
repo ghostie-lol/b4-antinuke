@@ -1,4 +1,6 @@
 require("dotenv").config();
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const {
   Client, GatewayIntentBits, AuditLogEvent, REST, Routes,
   SlashCommandBuilder, PermissionFlagsBits, ChannelType,
@@ -8,17 +10,70 @@ const {
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildModeration]
 });
-const trusted = new Set((process.env.TRUSTED_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
+const GUILD_CONFIG_PATH = path.join(DATA_DIR, "guild-config.json");
+let guildConfigs = {};
+
+async function loadGuildConfigs() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  try {
+    guildConfigs = JSON.parse(await fs.readFile(GUILD_CONFIG_PATH, "utf8"));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    guildConfigs = {};
+  }
+  // Import old single-server settings only into the explicitly named legacy guild.
+  const legacyGuildId = process.env.GUILD_ID;
+  if (legacyGuildId && (process.env.LOG_CHANNEL_ID || process.env.TRUSTED_ADMIN_IDS)) {
+    const current = guildConfigs[legacyGuildId] || {};
+    guildConfigs[legacyGuildId] = {
+      logChannelId: current.logChannelId || process.env.LOG_CHANNEL_ID || null,
+      cleanupRoleId: current.cleanupRoleId || null,
+      trustedAdminIds: current.trustedAdminIds || (process.env.TRUSTED_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean)
+    };
+    await saveGuildConfigs();
+    console.log("Imported legacy settings for guild " + legacyGuildId + ". Remove old single-server variables after checking /antinuke-setup.");
+  }
+}
+
+async function saveGuildConfigs() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const temporaryPath = GUILD_CONFIG_PATH + ".tmp";
+  await fs.writeFile(temporaryPath, JSON.stringify(guildConfigs, null, 2), "utf8");
+  await fs.rename(temporaryPath, GUILD_CONFIG_PATH);
+}
+
+function getGuildConfig(guildId) {
+  return guildConfigs[guildId] || { logChannelId: null, cleanupRoleId: null, trustedAdminIds: [] };
+}
+
+async function updateGuildConfig(guildId, patch) {
+  guildConfigs[guildId] = { ...getGuildConfig(guildId), ...patch };
+  await saveGuildConfigs();
+  return getGuildConfig(guildId);
+}
 const strikes = new Map();
 const WINDOW_MS = 12_000;
 const LIMIT = 3;
 
 async function log(guild, message) {
-  const channel = guild.channels.cache.get(process.env.LOG_CHANNEL_ID);
-  if (channel?.isTextBased()) await channel.send({ content: message }).catch(() => {});
+  const channelId = getGuildConfig(guild.id).logChannelId;
+  if (!channelId) return false;
+  const channel = await guild.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased() || !channel.permissionsFor(guild.members.me)?.has(PermissionFlagsBits.SendMessages)) {
+    console.warn("[B4 Antinuke] Cannot send security log in guild " + guild.id + ". Check the configured channel and Send Messages permission.");
+    return false;
+  }
+  try {
+    await channel.send({ content: message, allowedMentions: { parse: [] } });
+    return true;
+  } catch (error) {
+    console.error("[B4 Antinuke] Security log send failed in guild " + guild.id + ":", error);
+    return false;
+  }
 }
 function trustedUser(guild, id) {
-  return id === guild.ownerId || trusted.has(id);
+  return id === guild.ownerId || getGuildConfig(guild.id).trustedAdminIds.includes(id);
 }
 async function findExecutor(guild, action, targetId) {
   try {
@@ -39,11 +94,15 @@ async function flag(guild, user, reason) {
   await log(guild, `⚠️ **Antinuke alert**\nUser: <@${user.id}> (${user.id})\nAction: ${reason}\nRecent suspicious actions: ${recent.length}`);
   if (recent.length >= LIMIT) {
     const member = await guild.members.fetch(user.id).catch(() => null);
-    if (member?.moderatable) {
-      await member.timeout(10 * 60 * 1000, `Antinuke: ${reason}`).catch(() => {});
-      await log(guild, `🛡️ Timed out <@${user.id}> for 10 minutes. Review the audit log.`);
+    if (!guild.members.me?.permissions.has(PermissionFlagsBits.ModerateMembers)) {
+      await log(guild, "⚠️ I need Moderate Members permission to timeout suspicious users.");
+    } else if (member?.moderatable) {
+      await member.timeout(10 * 60 * 1000, "Antinuke: " + reason).catch(error => {
+        console.error("[B4 Antinuke] Timeout failed in guild " + guild.id + ":", error);
+      });
+      await log(guild, "🛡️ Timed out <@" + user.id + "> for 10 minutes. Review the audit log.");
     } else {
-      await log(guild, `Could not timeout <@${user.id}>. Ensure the bot role is above theirs.`);
+      await log(guild, "Could not timeout <@" + user.id + ">. Ensure the bot role is above theirs and the member is moderatable.");
     }
   }
 }
