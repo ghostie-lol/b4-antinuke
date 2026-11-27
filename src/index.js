@@ -44,7 +44,12 @@ async function saveGuildConfigs() {
 }
 
 function getGuildConfig(guildId) {
-  return guildConfigs[guildId] || { logChannelId: null, cleanupRoleId: null, trustedAdminIds: [] };
+  const stored = guildConfigs[guildId] || {};
+  return {
+    logChannelId: stored.logChannelId || null,
+    cleanupRoleId: stored.cleanupRoleId || null,
+    trustedAdminIds: Array.isArray(stored.trustedAdminIds) ? stored.trustedAdminIds : []
+  };
 }
 
 async function updateGuildConfig(guildId, patch) {
@@ -369,6 +374,11 @@ client.once("ready", async () => {
 
   if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register global slash commands.");
   const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+  for (const guild of client.guilds.cache.values()) {
+    await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), { body: [] }).catch(error => {
+      console.warn("[B4 Antinuke] Could not clear old guild commands in " + guild.id + ":", error.message);
+    });
+  }
   await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands });
   console.log("Registered global slash commands for every server this bot is in.");
 });
@@ -379,13 +389,14 @@ client.on("guildCreate", async guild => {
 });
 client.on("interactionCreate", async interaction => {
   if (interaction.isButton() && interaction.customId.startsWith("template:")) {
-    const [, action, ownerId] = interaction.customId.split(":");
+    const [, action, guildId, ownerId] = interaction.customId.split(":");
     if (interaction.user.id !== ownerId) {
       return interaction.reply({ ephemeral: true, content: "Only the person who started this preview can confirm it." });
     }
-    const pending = client.templatePreviews?.get(ownerId);
+    const previewKey = guildId + ":" + ownerId;
+    const pending = client.templatePreviews?.get(previewKey);
     if (!pending) return interaction.update({ content: "This template preview expired. Run /template again.", embeds: [], components: [] });
-    client.templatePreviews.delete(ownerId);
+    client.templatePreviews.delete(previewKey);
     if (action === "cancel") {
       return interaction.update({ content: "Template cancelled. No channels were created.", embeds: [], components: [] });
     }
@@ -567,16 +578,17 @@ client.on("interactionCreate", async interaction => {
       )
       .setFooter({ text: "Copies supported server settings, channel layout and compatible channel permissions. Roles are never copied; existing channels are not deleted." });
     client.templatePreviews ||= new Map();
-    client.templatePreviews.set(interaction.user.id, { source });
+    const previewKey = interaction.guild.id + ":" + interaction.user.id;
+    client.templatePreviews.set(previewKey, { source });
     const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId(`template:confirm:${interaction.user.id}`).setLabel("Create channels").setStyle(ButtonStyle.Danger),
-      new ButtonBuilder().setCustomId(`template:cancel:${interaction.user.id}`).setLabel("Cancel").setStyle(ButtonStyle.Secondary)
+      new ButtonBuilder().setCustomId(`template:confirm:${interaction.guild.id}:${interaction.user.id}`).setLabel("Create channels").setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId(`template:cancel:${interaction.guild.id}:${interaction.user.id}`).setLabel("Cancel").setStyle(ButtonStyle.Secondary)
     );
     const message = await interaction.editReply({ embeds: [embed], components: [row] });
     const collector = message.createMessageComponentCollector({ time: 60_000, max: 1 });
     collector.on("end", collected => {
       if (collected.size === 0) {
-        client.templatePreviews?.delete(interaction.user.id);
+        client.templatePreviews?.delete(interaction.guild.id + ":" + interaction.user.id);
         interaction.editReply({ content: "Template preview expired. No channels were created.", embeds: [], components: [] }).catch(() => {});
       }
     });
