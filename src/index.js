@@ -399,6 +399,54 @@ client.on("interactionCreate", async interaction => {
   }
 
   if (!interaction.isChatInputCommand()) return;
+  if (interaction.commandName === "antinuke-setup") {
+    if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ ephemeral: true, content: "Only server administrators can configure antinuke settings." });
+    }
+
+    const current = getGuildConfig(interaction.guild.id);
+    const logChannel = interaction.options.getChannel("log_channel");
+    const cleanupRole = interaction.options.getRole("cleanup_role");
+    const trustedInput = interaction.options.getString("trusted_admins");
+    const patch = {};
+
+    if (logChannel) {
+      const botPermissions = logChannel.permissionsFor(interaction.guild.members.me);
+      if (!botPermissions?.has(PermissionFlagsBits.ViewChannel) || !botPermissions.has(PermissionFlagsBits.SendMessages)) {
+        return interaction.reply({ ephemeral: true, content: "I need View Channel and Send Messages permissions in the selected security log channel." });
+      }
+      patch.logChannelId = logChannel.id;
+    }
+    if (cleanupRole) patch.cleanupRoleId = cleanupRole.id;
+    if (trustedInput !== null) {
+      const ids = trustedInput.split(/[\\s,]+/).map(value => value.replace(/[<@!>]/g, "")).filter(Boolean);
+      if (ids.some(id => !/^\\d{17,20}$/.test(id))) {
+        return interaction.reply({ ephemeral: true, content: "Trusted admins must be valid Discord user IDs, separated by commas." });
+      }
+      patch.trustedAdminIds = [...new Set(ids)];
+    }
+
+    const updated = Object.keys(patch).length
+      ? await updateGuildConfig(interaction.guild.id, patch)
+      : current;
+    const channelText = updated.logChannelId ? "<#" + updated.logChannelId + ">" : "Not configured";
+    const roleText = updated.cleanupRoleId ? "<@&" + updated.cleanupRoleId + ">" : "Administrator only";
+    const trustedText = updated.trustedAdminIds.length
+      ? updated.trustedAdminIds.map(id => "<@" + id + ">").join(", ")
+      : "None";
+    return interaction.reply({
+      ephemeral: true,
+      content: [
+        Object.keys(patch).length ? "Server antinuke settings saved." : "Current server antinuke settings:",
+        "Security log: " + channelText,
+        "Channel cleanup role: " + roleText,
+        "Trusted admins: " + trustedText,
+        "Each Discord server has its own independent settings. Run /antinuke-setup without options to view them."
+      ].join("\\n")
+    });
+  }
+
   if (interaction.commandName === "organize") {
     if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
@@ -433,7 +481,10 @@ client.on("interactionCreate", async interaction => {
   }
 
   if (interaction.commandName === "antinuke-status") {
-    return interaction.reply({ ephemeral: true, content: "🛡️ Antinuke monitoring is online. Alerts are sent to the configured security log channel." });
+    if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
+    const config = getGuildConfig(interaction.guild.id);
+    const channelText = config.logChannelId ? "<#" + config.logChannelId + ">" : "not configured; run /antinuke-setup";
+    return interaction.reply({ ephemeral: true, content: "🛡️ Antinuke monitoring is online. Security log: " + channelText + ". Trusted admins: " + config.trustedAdminIds.length + "." });
   }
   if (interaction.commandName === "deletechannels") {
     if (!interaction.guild) {
