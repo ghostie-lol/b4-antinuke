@@ -88,7 +88,10 @@ async function findExecutor(guild, action, targetId) {
       e.target?.id === targetId && Date.now() - e.createdTimestamp < 8_000
     );
     return entry?.executor || null;
-  } catch { return null; }
+  } catch (error) {
+    console.warn("[B4 Antinuke] Could not read audit logs in guild " + guild.id + ". Check View Audit Log permission.", error);
+    return null;
+  }
 }
 async function flag(guild, user, reason) {
   if (!user || user.bot || trustedUser(guild, user.id)) return;
@@ -114,7 +117,7 @@ async function flag(guild, user, reason) {
 }
 
 client.on("channelCreate", async channel => {
-  await lockExternalAppsAndActivities(channel.guild, channel);
+  await lockExternalAppsAndActivities(channel.guild, channel).catch(error => console.error("[B4 Antinuke] Channel lockdown failed in guild " + channel.guild.id + ":", error));
 });
 
 client.on("channelDelete", async channel => {
@@ -186,8 +189,8 @@ async function templateOverwrites(sourceChannel, sourceGuildId, targetGuild) {
 }
 async function lockExternalAppsAndActivities(guild, onlyChannel = null) {
   const me = guild.members.me;
-  if (!me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
-    await log(guild, "⚠️ App lockdown could not be applied: the bot needs Manage Roles to manage channel permission overwrites.");
+  if (!me?.permissions.has(PermissionFlagsBits.ManageRoles) || !me.permissions.has(PermissionFlagsBits.ManageChannels)) {
+    await log(guild, "⚠️ App lockdown could not be applied: the bot needs Manage Roles and Manage Channels to manage channel permission overwrites.");
     return { updated: 0, failed: 1 };
   }
 
