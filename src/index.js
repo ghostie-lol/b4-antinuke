@@ -48,6 +48,7 @@ function getGuildConfig(guildId) {
   return {
     logChannelId: stored.logChannelId || null,
     cleanupRoleId: stored.cleanupRoleId || null,
+    jailRoleId: stored.jailRoleId || null,
     trustedAdminIds: Array.isArray(stored.trustedAdminIds) ? stored.trustedAdminIds : []
   };
 }
@@ -58,6 +59,7 @@ async function updateGuildConfig(guildId, patch) {
   return getGuildConfig(guildId);
 }
 const strikes = new Map();
+const raidOffenders = new Map();
 const WINDOW_MS = 12_000;
 const LIMIT = 3;
 
@@ -102,16 +104,27 @@ async function flag(guild, user, reason) {
   strikes.set(key, recent);
   await log(guild, `⚠️ **Antinuke alert**\nUser: <@${user.id}> (${user.id})\nAction: ${reason}\nRecent suspicious actions: ${recent.length}`);
   if (recent.length >= LIMIT) {
+    const offenders = raidOffenders.get(guild.id) || new Set();
+    offenders.add(user.id);
+    raidOffenders.set(guild.id, offenders);
     const member = await guild.members.fetch(user.id).catch(() => null);
-    if (!guild.members.me?.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-      await log(guild, "⚠️ I need Moderate Members permission to timeout suspicious users.");
-    } else if (member?.moderatable) {
-      await member.timeout(10 * 60 * 1000, "Antinuke: " + reason).catch(error => {
-        console.error("[B4 Antinuke] Timeout failed in guild " + guild.id + ":", error);
+    const jailRoleId = getGuildConfig(guild.id).jailRoleId;
+    const jailRole = jailRoleId ? await guild.roles.fetch(jailRoleId).catch(() => null) : null;
+    if (jailRole && member?.manageable && guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      try {
+        await member.roles.add(jailRole, "B4 Antinuke: confirmed repeated suspicious audit-log actions");
+        await log(guild, "🚨 **Raid quarantine:** <@" + user.id + "> was placed in the configured jail role after " + recent.length + " confirmed suspicious actions. Review the audit log before restoring access.");
+      } catch (error) {
+        console.error("[B4 Antinuke] Jail role assignment failed in guild " + guild.id + ":", error);
+        await log(guild, "⚠️ Could not jail <@" + user.id + ">. Check Manage Roles and ensure the jail role is below the bot's highest role.");
+      }
+    } else if (member?.moderatable && guild.members.me?.permissions.has(PermissionFlagsBits.ModerateMembers)) {
+      await member.timeout(10 * 60 * 1000, "B4 Antinuke: repeated suspicious audit-log actions").catch(error => {
+        console.error("[B4 Antinuke] Timeout fallback failed in guild " + guild.id + ":", error);
       });
-      await log(guild, "🛡️ Timed out <@" + user.id + "> for 10 minutes. Review the audit log.");
+      await log(guild, "🛡️ No usable jail role was configured, so <@" + user.id + "> was timed out for 10 minutes instead.");
     } else {
-      await log(guild, "Could not timeout <@" + user.id + ">. Ensure the bot role is above theirs and the member is moderatable.");
+      await log(guild, "⚠️ Could not quarantine <@" + user.id + ">. Configure a jail role and give the bot Manage Roles, with its role above the jail role and target member.");
     }
   }
 }
@@ -358,6 +371,7 @@ const commands = [
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addChannelOption(o => o.setName("log_channel").setDescription("Security alert channel for this server").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
     .addRoleOption(o => o.setName("cleanup_role").setDescription("Optional role allowed to use /deletechannels"))
+    .addRoleOption(o => o.setName("jail_role").setDescription("Role assigned to confirmed raiders after repeated suspicious actions"))
     .addStringOption(o => o.setName("trusted_admins").setDescription("Comma-separated Discord user IDs trusted by antinuke")),
   new SlashCommandBuilder().setName("antinuke-status").setDescription("Show antinuke protection status"),
   new SlashCommandBuilder().setName("organize").setDescription("Give existing categories clean emoji names without changing their layout"),
@@ -414,6 +428,20 @@ client.on("interactionCreate", async interaction => {
     return;
   }
 
+  if (interaction.guild) {
+    const activeOffenders = raidOffenders.get(interaction.guild.id);
+    if (activeOffenders?.size) {
+      const offender = activeOffenders.has(interaction.user.id);
+      await log(interaction.guild,
+        "🧾 **Interaction during active raid response**\\n" +
+        "User: <@" + interaction.user.id + "> (" + interaction.user.id + ")\\n" +
+        "Command: " + (interaction.commandName || interaction.customId || "component interaction") + "\\n" +
+        "Channel: " + (interaction.channelId || "unknown") + "\\n" +
+        "Matched confirmed offender list: " + (offender ? "yes" : "no") +
+        ". Interaction metadata is context only and is not treated as proof of an attack."
+      );
+    }
+  }
   if (!interaction.isChatInputCommand()) return;
   if (interaction.commandName === "antinuke-setup") {
     if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
@@ -424,6 +452,7 @@ client.on("interactionCreate", async interaction => {
     const current = getGuildConfig(interaction.guild.id);
     const logChannel = interaction.options.getChannel("log_channel");
     const cleanupRole = interaction.options.getRole("cleanup_role");
+    const jailRole = interaction.options.getRole("jail_role");
     const trustedInput = interaction.options.getString("trusted_admins");
     const patch = {};
 
@@ -436,6 +465,13 @@ client.on("interactionCreate", async interaction => {
       patch.logChannelId = logChannel.id;
     }
     if (cleanupRole) patch.cleanupRoleId = cleanupRole.id;
+    if (jailRole) {
+      const botMember = interaction.guild.members.me;
+      if (!botMember?.permissions.has(PermissionFlagsBits.ManageRoles) || jailRole.position >= botMember.roles.highest.position) {
+        return interaction.reply({ ephemeral: true, content: "I need Manage Roles, and the jail role must be below my highest role." });
+      }
+      patch.jailRoleId = jailRole.id;
+    }
     if (trustedInput !== null) {
       const ids = trustedInput.split(/[\s,]+/).map(value => value.replace(/[<@!>]/g, "")).filter(Boolean);
       if (ids.some(id => !/^\d{17,20}$/.test(id))) {
@@ -449,6 +485,7 @@ client.on("interactionCreate", async interaction => {
       : current;
     const channelText = updated.logChannelId ? "<#" + updated.logChannelId + ">" : "Not configured";
     const roleText = updated.cleanupRoleId ? "<@&" + updated.cleanupRoleId + ">" : "Administrator only";
+    const jailText = updated.jailRoleId ? "<@&" + updated.jailRoleId + ">" : "Not configured (10-minute timeout fallback)";
     const trustedText = updated.trustedAdminIds.length
       ? updated.trustedAdminIds.map(id => "<@" + id + ">").join(", ")
       : "None";
@@ -458,6 +495,7 @@ client.on("interactionCreate", async interaction => {
         Object.keys(patch).length ? "Server antinuke settings saved." : "Current server antinuke settings:",
         "Security log: " + channelText,
         "Channel cleanup role: " + roleText,
+        "Raid jail role: " + jailText,
         "Trusted admins: " + trustedText,
         "Each Discord server has its own independent settings. Run /antinuke-setup without options to view them."
       ].join("\n")
