@@ -6,7 +6,9 @@ A Discord.js 14 antinuke bot that can protect multiple Discord servers from one 
 
 - Monitors channel and role deletions, bans, kicks, and bot additions through Discord audit logs
 - Tracks repeated suspicious actions independently per server and attempts a timeout when configured thresholds are reached
-- Per-server security log channel, trusted administrators, and optional channel-cleanup role
+- Per-server security log channel, trusted administrators, optional channel-cleanup role, and configurable raid jail role
+- Confirmed repeated audit-log offenders are quarantined with the configured jail role; `/unjail` lets administrators release reviewed members
+- Interaction context (user, command/component, and channel) is logged during an active raid response, but interactions alone never trigger punishment
 - Global slash commands available in every server the bot joins
 - App/Activity lockdown on startup and when the bot joins a server
 - Server template preview and channel-layout application without copying role definitions
@@ -32,7 +34,13 @@ A server administrator runs `/antinuke-setup` in each server. You can set:
 
 Only options supplied are changed. Run `/antinuke-setup` without options to view the current server settings. Run `/antinuke-status` to check whether a security log is configured.
 
-The bot does not use a shared log channel or trusted-user list across servers.
+The bot does not use a shared log channel, jail role, or trusted-user list across servers.
+
+### Configure the jail role
+
+Create a role such as `B4 Jail`, then configure it with `/antinuke-setup jail_role:@B4 Jail`. Set the role's channel permissions so jailed members cannot view or send messages in normal channels, and optionally allow access to a dedicated appeal channel. Keep the jail role below the bot's highest role. The bot needs **Manage Roles**. After reviewing an incident, an administrator can run `/unjail member:@user` to remove the jail role.
+
+A user is only auto-jailed after repeated suspicious actions have been attributed to that same user through recent audit-log entries. During an active raid response, the bot records interaction user, command/component, and channel as supporting context. It does not treat an interaction by itself as proof of an attack.
 
 ## Persistent settings on Railway
 
