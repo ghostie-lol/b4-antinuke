@@ -186,7 +186,7 @@ client.on("guildMemberRemove", async member => {
     const channel = await member.guild.channels.fetch(config.leaveLogChannelId).catch(() => null);
     if (channel?.isTextBased()) {
       await channel.send({
-        content: `<@${member.id}> bye ho`.replace("<@$", "<@"),
+        content: `<@${member.id}> bye ho`,
         allowedMentions: { users: [member.id], parse: [] }
       }).catch(error => console.warn("[B4 Antinuke] Leave log failed:", error));
     }
