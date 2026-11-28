@@ -49,6 +49,7 @@ function getGuildConfig(guildId) {
     logChannelId: stored.logChannelId || null,
     cleanupRoleId: stored.cleanupRoleId || null,
     jailRoleId: stored.jailRoleId || null,
+    leaveLogChannelId: stored.leaveLogChannelId || null,
     trustedAdminIds: Array.isArray(stored.trustedAdminIds) ? stored.trustedAdminIds : []
   };
 }
@@ -180,6 +181,16 @@ client.on("guildBanAdd", async ban => {
   await flag(ban.guild, executor, `Banned member: ${ban.user.tag}`);
 });
 client.on("guildMemberRemove", async member => {
+  const config = getGuildConfig(member.guild.id);
+  if (config.leaveLogChannelId) {
+    const channel = await member.guild.channels.fetch(config.leaveLogChannelId).catch(() => null);
+    if (channel?.isTextBased()) {
+      await channel.send({
+        content: `<@${member.id}> bye ho`.replace("<@$", "<@"),
+        allowedMentions: { users: [member.id], parse: [] }
+      }).catch(error => console.warn("[B4 Antinuke] Leave log failed:", error));
+    }
+  }
   const executor = await findExecutor(member.guild, AuditLogEvent.MemberKick, member.id);
   if (executor) await flag(member.guild, executor, `Kicked member: ${member.user?.tag || member.id}`);
 });
@@ -407,6 +418,9 @@ const commands = [
     .addRoleOption(o => o.setName("cleanup_role").setDescription("Optional role allowed to use /deletechannels"))
     .addRoleOption(o => o.setName("jail_role").setDescription("Role assigned to confirmed raiders after repeated suspicious actions"))
     .addStringOption(o => o.setName("trusted_admins").setDescription("Comma-separated Discord user IDs trusted by antinuke")),
+  new SlashCommandBuilder().setName("log").setDescription("Configure the member leave log channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(o => o.setName("channel").setDescription("Channel where member departures are posted").setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
   new SlashCommandBuilder().setName("antinuke-status").setDescription("Show antinuke protection status"),
   new SlashCommandBuilder().setName("unjail").setDescription("Release a member from the configured antinuke jail role")
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
@@ -594,6 +608,21 @@ client.on("interactionCreate", async interaction => {
     return interaction.reply({ ephemeral: true, content: "Released <@" + target.id + "> from the configured jail role." });
   }
 
+  if (interaction.commandName === "log") {
+    if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ ephemeral: true, content: "Only server administrators can configure leave logs." });
+    }
+    const channel = interaction.options.getChannel("channel", true);
+    const botMember = interaction.guild.members.me;
+    const perms = botMember ? channel.permissionsFor(botMember) : null;
+    if (!perms?.has(PermissionFlagsBits.ViewChannel) || !perms.has(PermissionFlagsBits.SendMessages)) {
+      return interaction.reply({ ephemeral: true, content: "I need View Channel and Send Messages in that channel." });
+    }
+    guildConfigs[interaction.guild.id] = { ...getGuildConfig(interaction.guild.id), leaveLogChannelId: channel.id };
+    await saveGuildConfigs();
+    return interaction.reply({ ephemeral: true, content: "Member leave logs will now be posted in " + channel.toString() + " as: @user bye ho" });
+  }
   if (interaction.commandName === "antinuke-status") {
     if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
     const config = getGuildConfig(interaction.guild.id);
