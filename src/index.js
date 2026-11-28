@@ -374,6 +374,9 @@ const commands = [
     .addRoleOption(o => o.setName("jail_role").setDescription("Role assigned to confirmed raiders after repeated suspicious actions"))
     .addStringOption(o => o.setName("trusted_admins").setDescription("Comma-separated Discord user IDs trusted by antinuke")),
   new SlashCommandBuilder().setName("antinuke-status").setDescription("Show antinuke protection status"),
+  new SlashCommandBuilder().setName("unjail").setDescription("Release a member from the configured antinuke jail role")
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption(o => o.setName("member").setDescription("Member to release from jail").setRequired(true)),
   new SlashCommandBuilder().setName("organize").setDescription("Give existing categories clean emoji names without changing their layout"),
   new SlashCommandBuilder().setName("deletechannels").setDescription("Clean up channels except this server’s configured security log")
     .addStringOption(o => o.setName("confirm").setDescription('Type DELETE CHANNELS to confirm').setRequired(true)),
@@ -533,6 +536,28 @@ client.on("interactionCreate", async interaction => {
     return interaction.editReply(
       `Category organization finished. Renamed **${renamed}** categories. Already formatted: **${unchanged}**. Failed: **${failed}**. No categories or channels were created, moved, or deleted.`
     );
+  }
+
+  if (interaction.commandName === "unjail") {
+    if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ ephemeral: true, content: "Only server administrators can release jailed members." });
+    }
+    const jailRoleId = getGuildConfig(interaction.guild.id).jailRoleId;
+    if (!jailRoleId) return interaction.reply({ ephemeral: true, content: "No jail role is configured. Run /antinuke-setup and select jail_role first." });
+    const target = interaction.options.getUser("member", true);
+    const member = await interaction.guild.members.fetch(target.id).catch(() => null);
+    if (!member || !member.roles.cache.has(jailRoleId)) {
+      return interaction.reply({ ephemeral: true, content: "That member is not in the configured jail role." });
+    }
+    if (!interaction.guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      return interaction.reply({ ephemeral: true, content: "I need Manage Roles permission to release this member." });
+    }
+    await member.roles.remove(jailRoleId, "Administrator reviewed the antinuke incident and released the member.");
+    const offenders = raidOffenders.get(interaction.guild.id);
+    offenders?.delete(target.id);
+    await log(interaction.guild, "🔓 <@" + target.id + "> was released from the antinuke jail by <@" + interaction.user.id + ">.");
+    return interaction.reply({ ephemeral: true, content: "Released <@" + target.id + "> from the configured jail role." });
   }
 
   if (interaction.commandName === "antinuke-status") {
