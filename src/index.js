@@ -426,6 +426,7 @@ const commands = [
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addUserOption(o => o.setName("member").setDescription("Member to release from jail").setRequired(true)),
   new SlashCommandBuilder().setName("organize").setDescription("Give existing categories clean emoji names without changing their layout"),
+  new SlashCommandBuilder().setName("undo-organize").setDescription("Restore category names from the last /organize run").setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
   new SlashCommandBuilder().setName("deletechannels").setDescription("Clean up channels except this server’s configured security log")
     .addStringOption(o => o.setName("confirm").setDescription('Type DELETE CHANNELS to confirm').setRequired(true)),
   new SlashCommandBuilder().setName("template").setDescription("Preview and apply a Discord server template channel layout")
@@ -553,6 +554,45 @@ client.on("interactionCreate", async interaction => {
     });
   }
 
+  if (interaction.commandName === "undo-organize") {
+    if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+      return interaction.reply({ ephemeral: true, content: "You need Manage Channels permission to undo organization." });
+    }
+    const me = interaction.guild.members.me;
+    if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      return interaction.reply({ ephemeral: true, content: "I need Manage Channels permission to rename categories." });
+    }
+    const backup = guildConfigs[interaction.guild.id]?.organizeBackup;
+    if (!Array.isArray(backup) || backup.length === 0) {
+      return interaction.reply({ ephemeral: true, content: "No saved /organize backup exists for this server. Run /organize again after this update to create one." });
+    }
+    await interaction.deferReply({ ephemeral: true });
+    const channels = await interaction.guild.channels.fetch();
+    let restored = 0;
+    let missing = 0;
+    let failed = 0;
+    for (const item of backup) {
+      const category = channels.get(item.id);
+      if (!category || category.type !== ChannelType.GuildCategory) {
+        missing++;
+        continue;
+      }
+      if (category.name === item.name) continue;
+      try {
+        await category.setName(item.name, "B4 Antinuke: undo last category organization");
+        restored++;
+      } catch {
+        failed++;
+      }
+    }
+    if (failed === 0) {
+      delete guildConfigs[interaction.guild.id].organizeBackup;
+      await saveGuildConfigs();
+    }
+    return interaction.editReply(`Undo finished. Restored **${restored}** categories. Missing: **${missing}**. Failed: **${failed}**.${failed ? " The backup was kept so you can retry." : " Backup cleared."}`);
+  }
+
   if (interaction.commandName === "organize") {
     if (!interaction.guild) return interaction.reply({ ephemeral: true, content: "Use this command inside a server." });
     if (!interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
@@ -568,6 +608,10 @@ client.on("interactionCreate", async interaction => {
     let renamed = 0;
     let unchanged = 0;
     let failed = 0;
+    const backup = categories.map(category => ({ id: category.id, name: category.name }));
+    guildConfigs[interaction.guild.id] ||= {};
+    guildConfigs[interaction.guild.id].organizeBackup = backup;
+    await saveGuildConfigs();
     for (const category of categories) {
       const nextName = organizeCategoryName(category.name);
       if (nextName === category.name) {
