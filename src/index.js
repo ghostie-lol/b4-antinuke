@@ -439,6 +439,12 @@ client.once("ready", async () => {
 
   if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register slash commands.");
   const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+  try {
+    await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: [] });
+    console.log("[B4 Antinuke] Cleared old global slash commands.");
+  } catch (error) {
+    console.error("[B4 Antinuke] Could not clear old global commands:", error);
+  }
   const targetGuildId = "1567869833243000882";
   const targetGuild = await client.guilds.fetch(targetGuildId).catch(error => {
     console.error("[B4 Antinuke] Could not fetch target server " + targetGuildId + ":", error);
