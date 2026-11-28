@@ -442,20 +442,27 @@ client.once("ready", async () => {
     if (guild) await lockExternalAppsAndActivities(guild).catch(error => console.error("[B4 Antinuke] Startup lockdown failed in guild " + guild.id + ":", error));
   }
 
-  if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register global slash commands.");
+  if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register slash commands.");
   const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
   for (const guild of client.guilds.cache.values()) {
-    await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), { body: [] }).catch(error => {
-      console.warn("[B4 Antinuke] Could not clear old guild commands in " + guild.id + ":", error.message);
-    });
+    try {
+      await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), { body: commands });
+      console.log("[B4 Antinuke] Registered slash commands in " + guild.name + " (" + guild.id + ").");
+    } catch (error) {
+      console.error("[B4 Antinuke] Could not register slash commands in " + guild.id + ":", error);
+    }
   }
-  await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands });
-  console.log("Registered global slash commands for every server this bot is in.");
 });
 
 client.on("guildCreate", async guild => {
   console.log("Joined server " + guild.name + " (" + guild.id + "). Run /antinuke-setup to configure its security log channel.");
   await lockExternalAppsAndActivities(guild).catch(error => console.error("[B4 Antinuke] Join lockdown failed in guild " + guild.id + ":", error));
+  if (process.env.CLIENT_ID) {
+    const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+    await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), { body: commands })
+      .then(() => console.log("[B4 Antinuke] Registered slash commands in new server " + guild.id + "."))
+      .catch(error => console.error("[B4 Antinuke] Could not register commands in new server " + guild.id + ":", error));
+  }
 });
 client.on("interactionCreate", async interaction => {
   try {
