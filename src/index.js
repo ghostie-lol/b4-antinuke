@@ -563,12 +563,47 @@ client.on("interactionCreate", async interaction => {
     if (!me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
       return interaction.reply({ ephemeral: true, content: "I need Manage Channels permission to rename categories." });
     }
-    const backup = guildConfigs[interaction.guild.id]?.organizeBackup;
-    if (!Array.isArray(backup) || backup.length === 0) {
-      return interaction.reply({ ephemeral: true, content: "No saved /organize backup exists for this server. Run /organize again after this update to create one." });
-    }
+
     await interaction.deferReply({ ephemeral: true });
     const channels = await interaction.guild.channels.fetch();
+    let backup = guildConfigs[interaction.guild.id]?.organizeBackup;
+    let usedAuditLog = false;
+
+    // Older /organize runs did not save a backup. Try recovering prior names
+    // from Discord's Channel Update audit-log changes (oldValue -> newValue).
+    if (!Array.isArray(backup) || backup.length === 0) {
+      if (!me.permissions.has(PermissionFlagsBits.ViewAuditLog)) {
+        return interaction.editReply("No saved backup exists and I need View Audit Log permission to recover the previous category names.");
+      }
+      try {
+        const audit = await interaction.guild.fetchAuditLogs({
+          type: AuditLogEvent.ChannelUpdate,
+          limit: 100
+        });
+        const recovered = new Map();
+        for (const entry of audit.entries.values()) {
+          const targetId = entry.target?.id;
+          if (!targetId || recovered.has(targetId)) continue;
+          const category = channels.get(targetId);
+          if (!category || category.type !== ChannelType.GuildCategory) continue;
+          const nameChange = entry.changes?.find(change => change.key === "name");
+          if (!nameChange || typeof nameChange.old !== "string" || typeof nameChange.new !== "string") continue;
+          // Only reverse a rename when the audit log's new name is still current.
+          if (category.name !== nameChange.new) continue;
+          recovered.set(targetId, { id: targetId, name: nameChange.old });
+        }
+        backup = [...recovered.values()];
+        usedAuditLog = true;
+      } catch (error) {
+        console.error("[B4 Antinuke] Could not read channel update audit logs:", error);
+        return interaction.editReply("I couldn't read the audit log. Give me View Audit Log permission and try again.");
+      }
+    }
+
+    if (!Array.isArray(backup) || backup.length === 0) {
+      return interaction.editReply("I couldn't find previous category names in the saved backup or the audit log. Discord may no longer have those rename entries.");
+    }
+
     let restored = 0;
     let missing = 0;
     let failed = 0;
@@ -580,17 +615,18 @@ client.on("interactionCreate", async interaction => {
       }
       if (category.name === item.name) continue;
       try {
-        await category.setName(item.name, "B4 Antinuke: undo last category organization");
+        await category.setName(item.name, "B4 Antinuke: undo category organization");
         restored++;
-      } catch {
+      } catch (error) {
+        console.error("[B4 Antinuke] Could not restore category " + item.id + ":", error);
         failed++;
       }
     }
-    if (failed === 0) {
+    if (!usedAuditLog && failed === 0) {
       delete guildConfigs[interaction.guild.id].organizeBackup;
       await saveGuildConfigs();
     }
-    return interaction.editReply(`Undo finished. Restored **${restored}** categories. Missing: **${missing}**. Failed: **${failed}**.${failed ? " The backup was kept so you can retry." : " Backup cleared."}`);
+    return interaction.editReply(`Undo finished. Restored **${restored}** categories. Missing: **${missing}**. Failed: **${failed}**.${usedAuditLog ? " Previous names were recovered from the audit log." : failed ? " The backup was kept so you can retry." : " Backup cleared."}`);
   }
 
   if (interaction.commandName === "organize") {
