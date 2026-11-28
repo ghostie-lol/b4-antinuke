@@ -141,6 +141,40 @@ client.on("roleDelete", async role => {
   const executor = await findExecutor(role.guild, AuditLogEvent.RoleDelete, role.id);
   await flag(role.guild, executor, `Deleted role: ${role.name}`);
 });
+
+client.on("roleUpdate", async (oldRole, newRole) => {
+  const gained = newRole.permissions.bitfield & ~oldRole.permissions.bitfield;
+  const dangerous = [
+    PermissionFlagsBits.Administrator,
+    PermissionFlagsBits.ManageGuild,
+    PermissionFlagsBits.ManageRoles,
+    PermissionFlagsBits.ManageChannels,
+    PermissionFlagsBits.BanMembers,
+    PermissionFlagsBits.KickMembers,
+    PermissionFlagsBits.ManageWebhooks
+  ].some(permission => (gained & permission) === permission);
+  if (!dangerous) return;
+  const executor = await findExecutor(newRole.guild, AuditLogEvent.RoleUpdate, newRole.id);
+  await flag(newRole.guild, executor, `Granted dangerous permissions to role: ${newRole.name}`);
+});
+
+client.on("channelUpdate", async (oldChannel, newChannel) => {
+  if (!oldChannel.permissionOverwrites || !newChannel.permissionOverwrites) return;
+  if (oldChannel.permissionOverwrites.cache.equals(newChannel.permissionOverwrites.cache)) return;
+  const executor = await findExecutor(newChannel.guild, AuditLogEvent.ChannelOverwriteUpdate, newChannel.id);
+  await flag(newChannel.guild, executor, `Changed channel permissions: ${newChannel.name}`);
+});
+
+client.on("guildUpdate", async (oldGuild, newGuild) => {
+  if (oldGuild.name === newGuild.name && oldGuild.icon === newGuild.icon && oldGuild.vanityURLCode === newGuild.vanityURLCode) return;
+  const executor = await findExecutor(newGuild, AuditLogEvent.GuildUpdate, newGuild.id);
+  await flag(newGuild, executor, "Changed server settings or identity");
+});
+
+client.on("emojiDelete", async emoji => {
+  const executor = await findExecutor(emoji.guild, AuditLogEvent.EmojiDelete, emoji.id);
+  await flag(emoji.guild, executor, `Deleted emoji: ${emoji.name || emoji.id}`);
+});
 client.on("guildBanAdd", async ban => {
   const executor = await findExecutor(ban.guild, AuditLogEvent.MemberBanAdd, ban.user.id);
   await flag(ban.guild, executor, `Banned member: ${ban.user.tag}`);
