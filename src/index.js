@@ -437,20 +437,25 @@ client.once("ready", async () => {
   console.log(`Ready as ${client.user.tag}`);
   await loadGuildConfigs();
 
+  if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register slash commands.");
+  const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
+  const targetGuildId = "1567869833243000882";
+  const targetGuild = await client.guilds.fetch(targetGuildId).catch(error => {
+    console.error("[B4 Antinuke] Could not fetch target server " + targetGuildId + ":", error);
+    return null;
+  });
+  if (targetGuild) {
+    try {
+      await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, targetGuildId), { body: commands });
+      console.log("[B4 Antinuke] Registered slash commands in " + targetGuild.name + " (" + targetGuildId + ").");
+    } catch (error) {
+      console.error("[B4 Antinuke] Could not register slash commands in " + targetGuildId + ":", error);
+    }
+  }
+
   for (const cachedGuild of client.guilds.cache.values()) {
     const guild = await client.guilds.fetch(cachedGuild.id).catch(() => null);
     if (guild) await lockExternalAppsAndActivities(guild).catch(error => console.error("[B4 Antinuke] Startup lockdown failed in guild " + guild.id + ":", error));
-  }
-
-  if (!process.env.CLIENT_ID) throw new Error("CLIENT_ID is required to register slash commands.");
-  const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
-  for (const guild of client.guilds.cache.values()) {
-    try {
-      await rest.put(Routes.applicationGuildCommands(process.env.CLIENT_ID, guild.id), { body: commands });
-      console.log("[B4 Antinuke] Registered slash commands in " + guild.name + " (" + guild.id + ").");
-    } catch (error) {
-      console.error("[B4 Antinuke] Could not register slash commands in " + guild.id + ":", error);
-    }
   }
 });
 
